@@ -13,8 +13,8 @@ import numpy as np
 from PIL import Image
 
 
-# Reduced from 300 to 150 DPI to cut memory usage by ~75% on Render's 512MB limit
-DPI = 150
+# Increased to 200 DPI for better quality, memory optimization in merge_outputs now allows this
+DPI = 200
 PADDING = 15
 DENOMINATION_REMOVE_RATIO = 0.14
 
@@ -331,13 +331,17 @@ def merge_outputs(
     reports_dir,
     output_dir
 ):
+    output_pdf = os.path.join(
+        output_dir,
+        "final_output.pdf"
+    )
 
-    merged_pages = []
+    # Use fitz to create the PDF incrementally to save memory
+    doc = fitz.open()
 
     index = 1
 
     while True:
-
         slip_path = os.path.join(
             slips_dir,
             f"{index:04d}.png"
@@ -351,109 +355,58 @@ def merge_outputs(
         if not os.path.exists(slip_path):
             break
 
-        # STRICT matching
         if not os.path.exists(report_path):
-
-            print(
-                f"Missing report for {index}"
-            )
-
+            print(f"Missing report for {index}")
             index += 1
-
             continue
 
-        slip = Image.open(
-            slip_path
-        ).convert("RGB")
+        # Process one page at a time
+        slip = Image.open(slip_path).convert("RGB")
+        report = Image.open(report_path).convert("RGB")
 
-        report = Image.open(
-            report_path
-        ).convert("RGB")
-
-        target_width = max(
-            slip.width,
-            report.width
-        )
-
-        slip = resize_keep(
-            slip,
-            target_width
-        )
-
-        report = resize_keep(
-            report,
-            target_width
-        )
+        target_width = max(slip.width, report.width)
+        slip = resize_keep(slip, target_width)
+        report = resize_keep(report, target_width)
 
         gap = 20
-
         canvas_width = target_width + 40
-
         bottom_margin = 150
+        canvas_height = slip.height + report.height + gap + 20 + bottom_margin
 
-        canvas_height = (
-            slip.height +
-            report.height +
-            gap +
-            20 +
-            bottom_margin
-        )
-
-        canvas = Image.new(
-            "RGB",
-            (
-                canvas_width,
-                canvas_height
-            ),
-            "white"
-        )
-
+        canvas = Image.new("RGB", (canvas_width, canvas_height), "white")
+        
         y = 20
-
-        canvas.paste(
-            slip,
-            (
-                (canvas_width - slip.width) // 2,
-                y
-            )
-        )
-
+        canvas.paste(slip, ((canvas_width - slip.width) // 2, y))
         y += slip.height + gap
+        canvas.paste(report, ((canvas_width - report.width) // 2, y))
 
-        canvas.paste(
-            report,
-            (
-                (canvas_width - report.width) // 2,
-                y
-            )
-        )
+        # Save canvas to a temporary buffer and add to PDF
+        # This prevents keeping all pages in memory at once
+        temp_img_path = os.path.join(output_dir, f"temp_page_{index}.png")
+        canvas.save(temp_img_path, "PNG")
+        
+        # Create a new page in the PDF with the canvas dimensions
+        # fitz uses points (1/72 inch). Our canvas is in pixels.
+        # We'll set the page size to match the pixel size at 72 DPI for simplicity
+        page = doc.new_page(width=canvas_width, height=canvas_height)
+        page.insert_image(page.rect, filename=temp_img_path)
 
-        merged_pages.append(canvas)
-
+        # Cleanup current page memory
+        canvas = None
+        slip = None
+        report = None
+        if os.path.exists(temp_img_path):
+            os.remove(temp_img_path)
+        
         print("Merged:", index)
-
         index += 1
+        gc.collect()
 
-    if merged_pages:
-
-        output_pdf = os.path.join(
-            output_dir,
-            "final_output.pdf"
-        )
-
-        merged_pages[0].save(
-            output_pdf,
-            save_all=True,
-            append_images=merged_pages[1:]
-        )
-
-        print(
-            "Saved Final PDF:",
-            output_pdf
-        )
-
-    # Free merged pages memory immediately
-    merged_pages.clear()
+    if len(doc) > 0:
+        doc.save(output_pdf)
+        print("Saved Final PDF:", output_pdf)
+    
+    doc.close()
     gc.collect()
 
 
