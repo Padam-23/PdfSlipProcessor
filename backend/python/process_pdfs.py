@@ -12,9 +12,11 @@ import fitz
 import numpy as np
 from PIL import Image
 
+print(f"Python versions: fitz={fitz.version}, cv2={cv2.__version__}, PIL={Image.__version__}")
 
-# Increased to 200 DPI for better quality, memory optimization in merge_outputs now allows this
-DPI = 200
+
+# Reverted to 150 DPI to ensure stability on Render's Free Tier
+DPI = 150
 PADDING = 15
 DENOMINATION_REMOVE_RATIO = 0.14
 
@@ -331,13 +333,20 @@ def merge_outputs(
     reports_dir,
     output_dir
 ):
+    print(f"Starting merge: slips={slips_dir}, reports={reports_dir}")
+    
     output_pdf = os.path.join(
         output_dir,
         "final_output.pdf"
     )
 
     # Use fitz to create the PDF incrementally to save memory
-    doc = fitz.open()
+    try:
+        doc = fitz.open()
+        print("Created new PDF document with fitz")
+    except Exception as e:
+        print(f"CRITICAL: Failed to initialize fitz document: {e}")
+        return
 
     index = 1
 
@@ -353,58 +362,67 @@ def merge_outputs(
         )
 
         if not os.path.exists(slip_path):
+            print(f"No more slips found at index {index}. Stopping merge.")
             break
 
         if not os.path.exists(report_path):
-            print(f"Missing report for {index}")
+            print(f"Warning: Missing report for {index}. Skipping.")
             index += 1
             continue
 
-        # Process one page at a time
-        slip = Image.open(slip_path).convert("RGB")
-        report = Image.open(report_path).convert("RGB")
+        try:
+            # Process one page at a time
+            slip = Image.open(slip_path).convert("RGB")
+            report = Image.open(report_path).convert("RGB")
 
-        target_width = max(slip.width, report.width)
-        slip = resize_keep(slip, target_width)
-        report = resize_keep(report, target_width)
+            target_width = max(slip.width, report.width)
+            slip = resize_keep(slip, target_width)
+            report = resize_keep(report, target_width)
 
-        gap = 20
-        canvas_width = target_width + 40
-        bottom_margin = 150
-        canvas_height = slip.height + report.height + gap + 20 + bottom_margin
+            gap = 20
+            canvas_width = target_width + 40
+            bottom_margin = 150
+            canvas_height = slip.height + report.height + gap + 20 + bottom_margin
 
-        canvas = Image.new("RGB", (canvas_width, canvas_height), "white")
-        
-        y = 20
-        canvas.paste(slip, ((canvas_width - slip.width) // 2, y))
-        y += slip.height + gap
-        canvas.paste(report, ((canvas_width - report.width) // 2, y))
+            canvas = Image.new("RGB", (canvas_width, canvas_height), "white")
+            
+            y = 20
+            canvas.paste(slip, ((canvas_width - slip.width) // 2, y))
+            y += slip.height + gap
+            canvas.paste(report, ((canvas_width - report.width) // 2, y))
 
-        # Save canvas to a temporary buffer and add to PDF
-        # This prevents keeping all pages in memory at once
-        temp_img_path = os.path.join(output_dir, f"temp_page_{index}.png")
-        canvas.save(temp_img_path, "PNG")
-        
-        # Create a new page in the PDF with the canvas dimensions
-        # fitz uses points (1/72 inch). Our canvas is in pixels.
-        # We'll set the page size to match the pixel size at 72 DPI for simplicity
-        page = doc.new_page(width=canvas_width, height=canvas_height)
-        page.insert_image(page.rect, filename=temp_img_path)
+            # Save canvas to a temporary buffer and add to PDF
+            temp_img_path = os.path.join(output_dir, f"temp_page_{index}.png")
+            canvas.save(temp_img_path, "PNG")
+            
+            # Create a new page in the PDF with the canvas dimensions
+            # fitz uses points (1/72 inch).
+            page = doc.new_page(width=canvas_width, height=canvas_height)
+            page.insert_image(page.rect, filename=temp_img_path)
 
-        # Cleanup current page memory
-        canvas = None
-        slip = None
-        report = None
-        if os.path.exists(temp_img_path):
-            os.remove(temp_img_path)
-        
-        print("Merged:", index)
-        index += 1
-        gc.collect()
+            # Cleanup current page memory
+            canvas = None
+            slip = None
+            report = None
+            if os.path.exists(temp_img_path):
+                os.remove(temp_img_path)
+            
+            print(f"Successfully merged page {index}")
+            index += 1
+            gc.collect()
+        except Exception as e:
+            print(f"Error processing page {index}: {e}")
+            index += 1
+            continue
 
     if len(doc) > 0:
-        doc.save(output_pdf)
-        print("Saved Final PDF:", output_pdf)
+        try:
+            doc.save(output_pdf, garbage=4, deflate=True)
+            print(f"Saved Final PDF: {output_pdf} with {len(doc)} pages")
+        except Exception as e:
+            print(f"Failed to save PDF: {e}")
+    else:
+        print("No pages were merged, final PDF not created.")
     
     doc.close()
     gc.collect()
