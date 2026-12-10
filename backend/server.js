@@ -19,19 +19,39 @@ const supabase = (supabaseUrl && supabaseKey)
   ? createClient(supabaseUrl, supabaseKey)
   : null;
 
-app.use(cors({
-  origin: [
-    "https://pdfslipprocessor.vercel.app",
-    "http://localhost:3000",
-    "http://localhost:3001"
-  ],
+// Base list of allowed frontend origins
+const allowedOrigins = [
+  "https://pdfslipprocessor.vercel.app",
+  "http://localhost:3000",
+  "http://localhost:3001",
+];
+
+// Allow extra origins (e.g. a custom domain) via FRONTEND_URL env var (comma-separated)
+(process.env.FRONTEND_URL || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean)
+  .forEach((o) => allowedOrigins.push(o));
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow non-browser / same-origin requests (no Origin header)
+    if (!origin) return callback(null, true);
+    // Allow explicitly whitelisted origins
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    // Allow any Vercel deployment (production + preview URLs)
+    if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return callback(null, true);
+    return callback(null, false);
+  },
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Session-Id"],
-  credentials: true
-}));
+  credentials: true,
+};
+
+app.use(cors(corsOptions));
 
 // Handle OPTIONS preflight requests explicitly
-app.options("*", cors());
+app.options("*", cors(corsOptions));
 
 // Trust proxy for Render's forwarded headers
 app.set("trust proxy", 1);
